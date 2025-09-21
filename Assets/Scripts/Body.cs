@@ -1,9 +1,12 @@
+using UnityEngine;
+using System.IO;
 public class Body
 {
+    public static GameObject characterPrefab;
     public const int LANDMARK_COUNT = 33;
     public const int LINES_COUNT = 11;
     public Transform parent;
-    public AccumulatedBuffer[] positionsBuffer = new AccumulatedBuffer[LANDMARK_COUNT];
+    public Client.AccumulatedBuffer[] positionsBuffer = new Client.AccumulatedBuffer[LANDMARK_COUNT];
     public Vector3[] localPositionTargets = new Vector3[LANDMARK_COUNT];
     public GameObject[] instances = new GameObject[LANDMARK_COUNT];
     public LineRenderer[] lines = new LineRenderer[LINES_COUNT];
@@ -12,28 +15,74 @@ public class Body
     private Transform virtualNeck;
     private Transform virtualHip;
     public bool active;
-
-    public Body(Transform parent, GameObject landmarkPrefab, GameObject linePrefab, float s, GameObject headPrefab)
+    
+    public Transform GetLandmark(Landmark mark)
     {
-        this.parent = parent;
-        virtualNeck = new GameObject("VirtualNeck").transform;
-        virtualHip = new GameObject("VirtualHip").transform;
+        return instances[(int)mark].transform;
+    }
+    public Transform GetVirtualNeck()
+    {
+        return virtualNeck;
+    }
+    public Transform GetVirtualHip()
+    {
+        return virtualHip;
+    }
+
+    public Body(int id, GameObject parentPrefab, GameObject landmarkPrefab, GameObject linePrefab, float s, GameObject headPrefab)
+    {
+        if (parentPrefab == null)
+        {
+            return;
+        }
+        parent = UnityEngine.Object.Instantiate(parentPrefab).transform;
+
+        virtualNeck = new GameObject($"VirtualNeck-{id}").transform;
+        virtualHip = new GameObject($"VirtualHip-{id}").transform;
         for (int i = 0; i < instances.Length; ++i)
         {
-            instances[i] = Instantiate(landmarkPrefab);// GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            instances[i] = UnityEngine.Object.Instantiate(landmarkPrefab);// GameObject.CreatePrimitive(PrimitiveType.Sphere);
             instances[i].transform.localScale = Vector3.one * s;
             instances[i].transform.parent = parent;
             instances[i].name = ((Landmark)i).ToString();
         }
         for (int i = 0; i < lines.Length; ++i)
         {
-            lines[i] = Instantiate(linePrefab).GetComponent<LineRenderer>();
+            lines[i] = UnityEngine.Object.Instantiate(linePrefab).GetComponent<LineRenderer>();
             lines[i].transform.parent = parent;
         }
 
         if (headPrefab)
         {
-            GameObject head = Instantiate(headPrefab);
+            GameObject head = UnityEngine.Object.Instantiate(headPrefab);
+            head.transform.parent = instances[(int)Landmark.NOSE].transform;
+            head.transform.localPosition = headPrefab.transform.position;
+            head.transform.localRotation = headPrefab.transform.localRotation;
+            head.transform.localScale = headPrefab.transform.localScale;
+        }
+    }
+
+    public Body(Transform parent, GameObject landmarkPrefab, GameObject linePrefab, float s, GameObject headPrefab)
+    {
+        this.parent = UnityEngine.Object.Instantiate(characterPrefab).transform;
+        virtualNeck = new GameObject("VirtualNeck").transform;
+        virtualHip = new GameObject("VirtualHip").transform;
+        for (int i = 0; i < instances.Length; ++i)
+        {
+            instances[i] = UnityEngine.Object.Instantiate(landmarkPrefab);
+            instances[i].transform.localScale = Vector3.one * s;
+            instances[i].transform.parent = parent;
+            instances[i].name = ((Landmark)i).ToString();
+        }
+        for (int i = 0; i < lines.Length; ++i)
+        {
+            lines[i] = UnityEngine.Object.Instantiate(linePrefab).GetComponent<LineRenderer>();
+            lines[i].transform.parent = parent;
+        }
+
+        if (headPrefab)
+        {
+            GameObject head = UnityEngine.Object.Instantiate(headPrefab);
             head.transform.parent = instances[(int)Landmark.NOSE].transform;
             head.transform.localPosition = headPrefab.transform.position;
             head.transform.localRotation = headPrefab.transform.localRotation;
@@ -47,7 +96,7 @@ public class Body
         {
             Vector3 p = localPositionTargets[i];
             instances[i].transform.localPosition = Vector3.MoveTowards(instances[i].transform.localPosition, p, Time.deltaTime * 10f);
-            positionsBuffer[i] = new AccumulatedBuffer(Vector3.zero, 0);
+            positionsBuffer[i] = new Client.AccumulatedBuffer(Vector3.zero, 0);
         }
 
         virtualNeck.transform.position = (instances[(int)Landmark.RIGHT_SHOULDER].transform.position + instances[(int)Landmark.LEFT_SHOULDER].transform.position) / 2f;
@@ -135,4 +184,14 @@ public class Body
     {
         return instances[(int)Mark].transform.position;
     }
+
+    public void Destroy()
+    {
+        foreach (var lr in lines) if (lr) UnityEngine.Object.Destroy(lr.gameObject);
+        foreach (var go in instances) if (go) UnityEngine.Object.Destroy(go);
+        if (virtualNeck) UnityEngine.Object.Destroy(virtualNeck.gameObject);
+        if (virtualHip) UnityEngine.Object.Destroy(virtualHip.gameObject);
+        if (parent) UnityEngine.Object.Destroy(parent.gameObject);
+    }
+
 }
