@@ -52,6 +52,7 @@ public class ClientUDP : MonoBehaviour
     readonly object mtLock = new object();
     Client.ClientState me;
     public GameObject mePrefab;
+    public GameObject cam;
 
     void Start()
     {
@@ -129,7 +130,26 @@ public class ClientUDP : MonoBehaviour
 
     void makeNewClient(int id)
     {
-        Body b = new Body(id, mePrefab, landmarkPrefab, linePrefab, landmarkScale, enableHead ? headPrefab : null);
+        // Create Banana Man
+        GameObject character = UnityEngine.Object.Instantiate(
+            mePrefab,
+            new Vector3(0f, 200f, -12000f),
+            Quaternion.identity
+        );
+        character.transform.localScale = new Vector3(100f, 100f, 100f);
+        character.transform.rotation = Quaternion.Euler(0f, 180f, 0f); // Face the camera
+        Body b = new Body(id, character, landmarkPrefab, linePrefab, landmarkScale, enableHead ? headPrefab : null);
+        var avatar = character.GetComponent<Avatar>() ?? character.GetComponentInChildren<Avatar>();
+        if (avatar != null)
+        {
+            avatar.body = b;
+        }
+        cam = GameObject.Find("Camera_traveling");
+        if (cam != null)
+        {
+            cam.transform.position = character.transform.position + new Vector3(0, 10, -10);
+            cam.transform.LookAt(character.transform);
+        }
         me = new Client.ClientState(id, b);
         clients[id] = me;
     }

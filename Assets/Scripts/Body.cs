@@ -35,7 +35,8 @@ public class Body
         {
             return;
         }
-        parent = UnityEngine.Object.Instantiate(parentPrefab).transform;
+        // GameObject character = UnityEngine.Object.Instantiate(parentPrefab, new Vector3(0f, 0f, -10000f), Quaternion.identity);
+        parent = parentPrefab.transform;
 
         virtualNeck = new GameObject($"VirtualNeck-{id}").transform;
         virtualHip = new GameObject($"VirtualHip-{id}").transform;
