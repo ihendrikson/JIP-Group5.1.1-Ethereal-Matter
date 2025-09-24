@@ -13,11 +13,17 @@ using System.Collections.Concurrent;
 
 [DefaultExecutionOrder(-1)]
 public class ClientUDP : MonoBehaviour
+
 {
+    public bool IsRunning => udpRecv != null;
+    public bool IsJoined => ownId != 0;
+
+    TaskCompletionSource<bool> _joinTcs;
+
     [Header("Network")]
-    public string serverIp = "127.0.0.1";
-    public int serverPort = 52733;
-    public int listenPort = 0;               // 0 = auto (OS picks an ephemeral port)
+    private string serverIp = "127.0.0.1";
+    private int serverPort = 52733;
+    private int listenPort = 0;
     public int ownId;
 
     [Header("Bodies")]
@@ -54,18 +60,78 @@ public class ClientUDP : MonoBehaviour
     public GameObject mePrefab;
     public GameObject cam;
 
-    void Start()
+    public async Task<bool> StartClient(string ip, int port, int timeoutMs = 5000)
     {
-        serverEP = new IPEndPoint(IPAddress.Parse(serverIp), serverPort);
-        cts = new CancellationTokenSource();
-        udpRecv = new UdpClient(new IPEndPoint(IPAddress.Any, listenPort));
-        udpRecv.Client.ReceiveBufferSize = 1 << 20;
-        udpRecv.Client.SendBufferSize = 1 << 20;
+        if (IsRunning) return IsJoined;
 
-        udpRecv.Connect(serverEP);
-        SendLine("HELLO SERVER");
-        recvTask = Task.Run(() => ReceiveLoopAsync(cts.Token), cts.Token);
+        // parse & set endpoints
+        serverIp = ip;
+        serverPort = port;
+
+        try
+        {
+            serverEP = new IPEndPoint(IPAddress.Parse(serverIp), serverPort);
+
+            cts = new CancellationTokenSource();
+            udpRecv = new UdpClient(new IPEndPoint(IPAddress.Any, listenPort));
+            udpRecv.Client.ReceiveBufferSize = 1 << 20;
+            udpRecv.Client.SendBufferSize = 1 << 20;
+
+            udpRecv.Connect(serverEP);
+
+            _joinTcs = new TaskCompletionSource<bool>();
+            recvTask = Task.Run(() => ReceiveLoopAsync(cts.Token), cts.Token);
+
+            // Handshake: send HELLO every 500ms until ID arrives or timeout
+            float deadline = Time.realtimeSinceStartup + (timeoutMs / 1000f);
+            while (Time.realtimeSinceStartup < deadline && !_joinTcs.Task.IsCompleted && !cts.IsCancellationRequested)
+            {
+                SendLine("HELLO SERVER");
+                await Task.Delay(500);
+            }
+
+            // If receive loop set the TCS already, await it; else, mark timeout
+            if (!_joinTcs.Task.IsCompleted)
+            {
+                _joinTcs.TrySetResult(false);
+            }
+
+            bool ok = await _joinTcs.Task;
+            if (!ok)
+            {
+                await StopClient(false);
+            }
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[Client] Start failed: {ex.Message}");
+            await StopClient(false);
+            return false;
+        }
     }
+
+    public async Task StopClient(bool sendLeave = true)
+    {
+        try
+        {
+            if (sendLeave && udpRecv != null && ownId != 0)
+                SendLine("LEAVE");
+        }
+        catch { }
+
+        try { cts?.Cancel(); } catch { }
+        try { udpRecv?.Close(); } catch { }
+        try { udpRecv?.Dispose(); } catch { }
+
+        udpRecv = null;
+        cts = null;
+        ownId = 0;
+
+        // let the receive task unwind
+        await Task.Yield();
+    }
+    
     void EnqueueOnMainThread(Action a) { lock (mtLock) mainThreadActions.Enqueue(a); }
     void OnApplicationQuit() => Shutdown();
     void OnDestroy() => Shutdown();
@@ -128,14 +194,15 @@ public class ClientUDP : MonoBehaviour
         }
     }
 
-    void makeNewClient(int id)
+    void makeNewClient(int id, Vector3 spawn=default)
     {
         // Create Banana Man
         GameObject character = UnityEngine.Object.Instantiate(
             mePrefab,
-            new Vector3(0f, 200f, -12000f),
+            spawn == default ? new Vector3(UnityEngine.Random.Range(-10000f, 10000f), 0f, -10000f) : spawn,
             Quaternion.identity
         );
+        character.name = $"Avatar_{id}";
         character.transform.localScale = new Vector3(100f, 100f, 100f);
         character.transform.rotation = Quaternion.Euler(0f, 180f, 0f); // Face the camera
         Body b = new Body(id, character, landmarkPrefab, linePrefab, landmarkScale, enableHead ? headPrefab : null);
@@ -166,19 +233,43 @@ public class ClientUDP : MonoBehaviour
             // our own id, assigned by server
             ownId = int.Parse(line.Substring(sep + 1));
             Debug.Log($"Received ID {ownId} from server");
-            EnqueueOnMainThread(() => makeNewClient(ownId));
+            _joinTcs?.TrySetResult(true);
+            return;
         }
-        // else if (head == "JOIN")
-        // {
-        //     // JOIN|<id>|<obj_name>
-        //     // a new client joined
-        //     int id = int.Parse(line.Substring(sep + 1));
-        //     string gameObjectName = line.Substring(line.IndexOf('|', sep + 1) + 1);
-        //     if (clients.ContainsKey(id) || id == ownId) return; // already known
-        //     Transform gameObj = new GameObject(gameObjectName).transform;
-        //     Body b = new Body(gameObj, landmarkPrefab, linePrefab, landmarkScale, enableHead ? headPrefab : null);
-        //     clients[id] = new Client.ClientState(id, b);
-        // }
+        else if (head == "SPAWN")
+        {
+            // SPAWN|<id>|<x>|<y>|<z>
+            var parts = line.Substring(sep + 1).Split('|');
+            if (parts.Length < 4) return;
+            if (!int.TryParse(parts[0], out int id)) return;
+
+            if (!float.TryParse(parts[1], NumberStyles.Float, CI, out float x)) return;
+            if (!float.TryParse(parts[2], NumberStyles.Float, CI, out float y)) return;
+            if (!float.TryParse(parts[3], NumberStyles.Float, CI, out float z)) return;
+
+            EnqueueOnMainThread(() => makeNewClient(id, spawn: new Vector3(x, y, z)));
+            return;
+        }
+        else if (head == "DESPAWN")
+        {
+            // DESPAWN|<id>
+            int id = int.Parse(line.Substring(sep + 1));
+            EnqueueOnMainThread(() => Despawn(id));
+            return;
+        }
+        else if (head == "JOINED")
+        {
+            // JOINED|<id>|<obj_name>
+            // a new client joined
+            int id = int.Parse(line.Substring(sep + 1));
+            string gameObjectName = line.Substring(line.IndexOf('|', sep + 1) + 1);
+            if (clients.ContainsKey(id) || id == ownId) return; // already known
+            EnqueueOnMainThread(() => makeNewClient(id));
+            return;
+            // Transform gameObj = new GameObject(gameObjectName).transform;
+            // Body b = new Body(gameObj, landmarkPrefab, linePrefab, landmarkScale, enableHead ? headPrefab : null);
+            // clients[id] = new Client.ClientState(id, b);
+        }
         // else if (head == "LEAVE")
         // {
         //     // LEAVE|<id>
